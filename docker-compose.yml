@@ -1,0 +1,305 @@
+# Real-Time Trading Pipeline — full stack orchestration.
+#
+# Services:
+#   zookeeper         (Kafka coordination)
+#   kafka             (event bus)
+#   schema-registry   (Avro schema governance)
+#   kafka-init        (one-shot topic provisioner)
+#   postgres          (OLAP store)
+#   spark-master      (Spark cluster master)
+#   spark-worker      (Spark cluster worker)
+#   producer          (synthetic event source)
+#   streaming-enrich  (Spark Structured Streaming: enrich)
+#   streaming-agg     (Spark Structured Streaming: windowed aggregates)
+#   streaming-join    (Spark Structured Streaming: borrow-rate join)
+#   anomaly           (z-score + Isolation Forest detector)
+#   dq                (streaming DQ checker)
+#   api               (FastAPI REST service)
+#   dashboard         (Streamlit live dashboard)
+
+services:
+  # ---------------------------------------------------------------------
+  # Kafka stack
+  # ---------------------------------------------------------------------
+  zookeeper:
+    image: bitnami/zookeeper:3.9
+    container_name: rtp-zookeeper
+    environment:
+      ALLOW_ANONYMOUS_LOGIN: "yes"
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc -w 2 localhost 2181 | grep imok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka:
+    image: bitnami/kafka:3.7
+    container_name: rtp-kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_CFG_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092
+      KAFKA_CFG_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "false"
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.6.0
+    container_name: rtp-schema-registry
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:9092
+      SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL: backward
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/subjects || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  kafka-init:
+    image: bitnami/kafka:3.7
+    container_name: rtp-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./infra/kafka:/scripts:ro
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        echo "Waiting for Kafka..."
+        sleep 5
+        bash /scripts/create_topics.sh
+        echo "Topics created."
+
+  # ---------------------------------------------------------------------
+  # Postgres
+  # ---------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: rtp-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-trading}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trading}
+      POSTGRES_DB: ${POSTGRES_DB:-trading}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-trading} -d ${POSTGRES_DB:-trading}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---------------------------------------------------------------------
+  # Spark cluster
+  # ---------------------------------------------------------------------
+  spark-master:
+    image: bitnami/spark:3.5
+    container_name: rtp-spark-master
+    environment:
+      SPARK_MODE: master
+      SPARK_RPC_AUTHENTICATION_ENABLED: "no"
+      SPARK_RPC_ENCRYPTION_ENABLED: "no"
+      SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED: "no"
+      SPARK_SSL_ENABLED: "no"
+    ports:
+      - "8080:8080"      # Spark master web UI
+      - "7077:7077"
+
+  spark-worker:
+    image: bitnami/spark:3.5
+    container_name: rtp-spark-worker
+    depends_on:
+      - spark-master
+    environment:
+      SPARK_MODE: worker
+      SPARK_MASTER_URL: spark://spark-master:7077
+      SPARK_WORKER_MEMORY: 2G
+      SPARK_WORKER_CORES: 2
+      SPARK_RPC_AUTHENTICATION_ENABLED: "no"
+      SPARK_RPC_ENCRYPTION_ENABLED: "no"
+      SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED: "no"
+      SPARK_SSL_ENABLED: "no"
+
+  # ---------------------------------------------------------------------
+  # Application services
+  # ---------------------------------------------------------------------
+  producer:
+    build:
+      context: .
+      dockerfile: producer/Dockerfile
+    container_name: rtp-producer
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+    command: ["python", "-m", "producer.app.main", "--rate", "${PRODUCER_RATE:-50}"]
+    restart: unless-stopped
+
+  streaming-enrich:
+    build:
+      context: .
+      dockerfile: streaming/Dockerfile
+    container_name: rtp-streaming-enrich
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      POSTGRES_JDBC_URL: jdbc:postgresql://postgres:5432/trading?currentSchema=streaming
+      POSTGRES_USER: ${POSTGRES_USER:-trading}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trading}
+    command:
+      - bash
+      - -c
+      - |
+        spark-submit \
+          --master local[*] \
+          --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.spark:spark-avro_2.12:3.5.0,org.postgresql:postgresql:42.7.3 \
+          --conf spark.sql.streaming.checkpointLocation=/tmp/spark-checkpoints/enrich \
+          /app/streaming/jobs/enrich_trades.py
+    restart: unless-stopped
+
+  streaming-agg:
+    build:
+      context: .
+      dockerfile: streaming/Dockerfile
+    container_name: rtp-streaming-agg
+    depends_on:
+      streaming-enrich:
+        condition: service_started
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      POSTGRES_JDBC_URL: jdbc:postgresql://postgres:5432/trading?currentSchema=streaming
+      POSTGRES_USER: ${POSTGRES_USER:-trading}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trading}
+    command:
+      - bash
+      - -c
+      - |
+        spark-submit \
+          --master local[*] \
+          --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.spark:spark-avro_2.12:3.5.0,org.postgresql:postgresql:42.7.3 \
+          /app/streaming/jobs/windowed_aggregates.py
+    restart: unless-stopped
+
+  streaming-join:
+    build:
+      context: .
+      dockerfile: streaming/Dockerfile
+    container_name: rtp-streaming-join
+    depends_on:
+      streaming-enrich:
+        condition: service_started
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      POSTGRES_JDBC_URL: jdbc:postgresql://postgres:5432/trading?currentSchema=streaming
+      POSTGRES_USER: ${POSTGRES_USER:-trading}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trading}
+    command:
+      - bash
+      - -c
+      - |
+        spark-submit \
+          --master local[*] \
+          --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.spark:spark-avro_2.12:3.5.0,org.postgresql:postgresql:42.7.3 \
+          /app/streaming/jobs/borrow_rate_join.py
+    restart: unless-stopped
+
+  anomaly:
+    build:
+      context: .
+      dockerfile: anomaly/Dockerfile
+    container_name: rtp-anomaly
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+      ZSCORE_THRESHOLD: ${ZSCORE_THRESHOLD:-4.0}
+      TRAIN_AFTER_N: ${TRAIN_AFTER_N:-500}
+      RETRAIN_EVERY_N: ${RETRAIN_EVERY_N:-5000}
+    restart: unless-stopped
+
+  dq:
+    build:
+      context: .
+      dockerfile: dq/Dockerfile
+    container_name: rtp-dq
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      SCHEMA_REGISTRY_URL: http://schema-registry:8081
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    container_name: rtp-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-trading}:${POSTGRES_PASSWORD:-trading}@postgres:5432/${POSTGRES_DB:-trading}
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    container_name: rtp-dashboard
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL_SYNC: postgresql+psycopg2://${POSTGRES_USER:-trading}:${POSTGRES_PASSWORD:-trading}@postgres:5432/${POSTGRES_DB:-trading}
+      DASHBOARD_REFRESH_SEC: ${DASHBOARD_REFRESH_SEC:-3}
+    ports:
+      - "8501:8501"
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

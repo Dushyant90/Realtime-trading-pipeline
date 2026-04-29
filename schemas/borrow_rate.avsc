@@ -1,0 +1,13 @@
+{
+  "type": "record",
+  "name": "BorrowRate",
+  "namespace": "com.dushyant.trading",
+  "doc": "Market borrow rate snapshot for a ticker (compacted topic)",
+  "fields": [
+    {"name": "ticker", "type": "string"},
+    {"name": "event_ts", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "mid_rate_bps", "type": "double"},
+    {"name": "bid_bps", "type": "double"},
+    {"name": "ask_bps", "type": "double"}
+  ]
+}

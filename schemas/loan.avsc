@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "Loan",
+  "namespace": "com.dushyant.trading",
+  "doc": "A securities lending loan event",
+  "fields": [
+    {"name": "loan_id", "type": "string", "doc": "UUID; idempotency key"},
+    {"name": "event_ts", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "ticker", "type": "string"},
+    {"name": "quantity", "type": "int", "doc": "Shares borrowed"},
+    {"name": "borrow_rate_bps", "type": "double", "doc": "Borrow rate in basis points"},
+    {"name": "lender_id", "type": "string"},
+    {"name": "borrower_id", "type": "string"},
+    {"name": "tenor_days", "type": "int", "doc": "Loan tenor; 0 = open-term"}
+  ]
+}

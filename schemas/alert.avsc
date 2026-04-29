@@ -1,0 +1,20 @@
+{
+  "type": "record",
+  "name": "Alert",
+  "namespace": "com.dushyant.trading",
+  "doc": "An anomaly detection alert",
+  "fields": [
+    {"name": "alert_id", "type": "string"},
+    {"name": "detected_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "source", "type": {"type": "enum", "name": "AlertSource", "symbols": ["ZSCORE", "ISOLATION_FOREST"]}},
+    {"name": "severity", "type": {"type": "enum", "name": "Severity", "symbols": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]}},
+    {"name": "ticker", "type": "string"},
+    {"name": "subject_id", "type": "string", "doc": "trade_id, loan_id, or aggregate window key"},
+    {"name": "metric", "type": "string", "doc": "Which metric triggered (e.g. 'quantity_zscore')"},
+    {"name": "observed_value", "type": "double"},
+    {"name": "expected_range_low", "type": ["null", "double"], "default": null},
+    {"name": "expected_range_high", "type": ["null", "double"], "default": null},
+    {"name": "score", "type": "double", "doc": "z-score, anomaly score, etc."},
+    {"name": "context", "type": {"type": "map", "values": "string"}, "default": {}}
+  ]
+}

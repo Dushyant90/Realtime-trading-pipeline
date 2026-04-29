@@ -1,0 +1,5 @@
+confluent-kafka[avro,schemaregistry]==2.4.0
+fastavro==1.9.4
+scikit-learn==1.5.0
+numpy==1.26.4
+structlog==24.1.0

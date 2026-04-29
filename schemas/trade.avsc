@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "Trade",
+  "namespace": "com.dushyant.trading",
+  "doc": "An equity trade execution event",
+  "fields": [
+    {"name": "trade_id", "type": "string", "doc": "UUID; idempotency key"},
+    {"name": "event_ts", "type": {"type": "long", "logicalType": "timestamp-millis"}, "doc": "Producer-side event time"},
+    {"name": "ticker", "type": "string", "doc": "NYSE/NASDAQ symbol"},
+    {"name": "side", "type": {"type": "enum", "name": "Side", "symbols": ["BUY", "SELL"]}},
+    {"name": "quantity", "type": "int", "doc": "Number of shares"},
+    {"name": "price", "type": "double", "doc": "Execution price in USD"},
+    {"name": "counterparty_id", "type": "string"},
+    {"name": "venue", "type": {"type": "enum", "name": "Venue", "symbols": ["NYSE", "NASDAQ", "IEX", "OTC", "DARK"]}}
+  ]
+}

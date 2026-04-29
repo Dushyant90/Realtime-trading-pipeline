@@ -1,0 +1,17 @@
+{
+  "type": "record",
+  "name": "DQViolation",
+  "namespace": "com.dushyant.trading",
+  "doc": "A streaming data quality check violation",
+  "fields": [
+    {"name": "violation_id", "type": "string"},
+    {"name": "detected_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "check_name", "type": "string"},
+    {"name": "topic", "type": "string"},
+    {"name": "partition", "type": "int"},
+    {"name": "severity", "type": {"type": "enum", "name": "DQSeverity", "symbols": ["WARN", "ERROR"]}},
+    {"name": "observed", "type": "string", "doc": "JSON-encoded observed value"},
+    {"name": "expected", "type": "string", "doc": "JSON-encoded expected value/range"},
+    {"name": "sample_payload", "type": ["null", "string"], "default": null, "doc": "Optional offending payload"}
+  ]
+}

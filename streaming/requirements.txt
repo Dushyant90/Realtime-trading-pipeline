@@ -1,0 +1,2 @@
+pyspark==3.5.1
+structlog==24.1.0
